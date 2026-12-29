@@ -53,14 +53,29 @@ unsafe fn audio(app: &AppHandle) -> Result<()> {
     let (device, name) = speakers(&devices)?;
     let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
     let format = Format(client.GetMixFormat()?);
+    if format.0.is_null() {
+        return Ok(());
+    }
     let (channels, bits, rate) = {
         let f = std::ptr::read_unaligned(format.0);
-        (f.nChannels.max(1) as usize, f.wBitsPerSample, f.nSamplesPerSec)
+        (f.nChannels as usize, f.wBitsPerSample, f.nSamplesPerSec)
     };
+    if channels == 0 || rate == 0 {
+        return Ok(());
+    }
     let buffer = 2_000_000; // 200 ms, in units of 100 ns
     client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, buffer, 0, format.0, None)?;
     let capture: IAudioCaptureClient = client.GetService()?;
     client.Start()?;
+    struct StopGuard<'a>(&'a IAudioClient);
+    impl Drop for StopGuard<'_> {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = self.0.Stop();
+            }
+        }
+    }
+    let _stop_guard = StopGuard(&client);
 
     let mut spectrum = Spectrum::new(rate);
     let mut checked = Instant::now();
@@ -82,7 +97,8 @@ unsafe fn audio(app: &AppHandle) -> Result<()> {
         }
         if !heard {
             // Nothing arrives while nothing plays, so the bars have to be let down here.
-            (0..rate / 30).for_each(|_| spectrum.push(0.0));
+            let fill = (rate / 30).min(2048);
+            (0..fill).for_each(|_| spectrum.push(0.0));
         }
         let levels = spectrum.levels();
         let now_quiet = spectrum.is_silent();
@@ -299,8 +315,17 @@ impl Gpu {
             if PdhGetFormattedCounterArrayW(self.counter, PDH_FMT_DOUBLE, &mut size, &mut count, items.as_mut_ptr()) != 0 {
                 return 0.0;
             }
-            // One entry for each program that uses the card.
-            let used: f64 = (0..count as usize).map(|i| *(*items.as_ptr().add(i)).FmtValue.u.doubleValue()).sum();
+            // One entry for each program that uses the card; skip invalid/transient entries.
+            let used: f64 = (0..count as usize)
+                .filter_map(|i| {
+                    let fv = (*items.as_ptr().add(i)).FmtValue;
+                    if fv.CStatus != 0 && fv.CStatus != 1 {
+                        return None;
+                    }
+                    let val = *fv.u.doubleValue();
+                    val.is_finite().then_some(val)
+                })
+                .sum();
             used.clamp(0.0, 100.0) as f32
         }
     }
@@ -308,7 +333,9 @@ impl Gpu {
 
 impl Drop for Gpu {
     fn drop(&mut self) {
-        unsafe { winapi::um::pdh::PdhCloseQuery(self.query) };
+        if !self.query.is_null() {
+            unsafe { winapi::um::pdh::PdhCloseQuery(self.query) };
+        }
     }
 }
 

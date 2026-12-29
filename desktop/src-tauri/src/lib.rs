@@ -4,7 +4,9 @@ mod live;
 mod imported;
 mod lively;
 mod media;
+mod power_manager;
 mod rotation;
+mod static_transition;
 mod still;
 mod thumbs;
 
@@ -44,9 +46,22 @@ pub(crate) async fn apply(
         live::play(app, source).await?;
     } else {
         let cache_dir = media::cache_dir(app)?;
-        tokio::task::spawn_blocking(move || still::set_desktop(&path, &cache_dir))
-            .await
-            .map_err(|e| e.to_string())??;
+        let committed = if live::transition_enabled() {
+            if live::is_active(app) {
+                live::transition_and_set_static(app, &path, &cache_dir).await?
+            } else {
+                let old = tokio::task::spawn_blocking(still::current_desktop).await.ok().flatten();
+                let cfg = live::transition_config();
+                static_transition::transition_and_set(old, &path, &cache_dir, cfg).await?
+            }
+        } else {
+            false
+        };
+        if !committed {
+            tokio::task::spawn_blocking(move || still::set_desktop(&path, &cache_dir))
+                .await
+                .map_err(|e| e.to_string())??;
+        }
         // Only drop the live layer once the still image is really in place.
         live::stop(app).await;
     }
@@ -157,6 +172,7 @@ pub fn run() {
         .manage(live::LiveState::default())
         .manage(feeds::Feeds::default())
         .setup(|app| {
+            power_manager::load(app.handle());
             build_tray(app)?;
             // The window starts hidden so a launch at login stays in the tray.
             if !std::env::args().any(|arg| arg == AUTOSTART_FLAG) {
@@ -178,6 +194,8 @@ pub fn run() {
             live::live_playing,
             live::live_loaded,
             live::live_failed,
+            live::live_transition_done,
+            live::set_wallpaper_transition_enabled,
             live::stop_live_wallpaper,
             feeds::live_feeds,
             lively::prepare_lively,
@@ -191,6 +209,8 @@ pub fn run() {
             imported::remove_imported_lively,
             imported::lively_library,
             thumbs::thumbnail,
+            power_manager::get_power_profile,
+            power_manager::set_power_profile,
             rotation::start_auto_rotate,
             rotation::stop_auto_rotate,
             rotation::update_rotate_interval,

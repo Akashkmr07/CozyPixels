@@ -76,10 +76,11 @@ pub async fn thumbnail(app: AppHandle, source: String, ready_made: Option<String
         if !NO_READY_MADE.load(Ordering::Relaxed) {
             let _slot = DOWNLOADING.acquire().await;
             match media::fetch(&url).await {
-                Ok(bytes) => {
+                Ok(bytes) if image::guess_format(&bytes).is_ok() => {
                     media::write_file(&path, &bytes).await?;
                     return Ok(text(&path));
                 }
+                Ok(_) => {}
                 Err(e) if e.contains("404") || e.contains("403") => NO_READY_MADE.store(true, Ordering::Relaxed),
                 // Offline: an original that was kept on disk can still be used.
                 Err(_) => {}

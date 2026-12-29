@@ -120,9 +120,10 @@ pub fn stop_library_sync() {
 fn size_of(dir: &Path) -> u64 {
     let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
     entries
-        .map(|entry| match entry.metadata() {
-            Ok(m) if m.is_dir() => size_of(&entry.path()),
-            Ok(m) => m.len(),
+        .map(|entry| match entry.file_type() {
+            Ok(ft) if ft.is_symlink() => 0,
+            Ok(ft) if ft.is_dir() => size_of(&entry.path()),
+            Ok(_) => entry.metadata().map(|m| m.len()).unwrap_or(0),
             Err(_) => 0,
         })
         .sum()

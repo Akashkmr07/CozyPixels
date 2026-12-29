@@ -120,11 +120,12 @@ pub fn cursor() -> Option<(f64, f64)> {
     Some((x, y))
 }
 
-/// Whether the left and right mouse buttons are down, or were for a moment since the last look.
+/// Whether the left and right mouse buttons are currently down.
 pub fn buttons() -> [bool; 2] {
     let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
     let physical = if swapped { [VK_RBUTTON, VK_LBUTTON] } else { [VK_LBUTTON, VK_RBUTTON] };
-    physical.map(|key| unsafe { GetAsyncKeyState(key) } != 0)
+    // Test bit 15 (sign bit): LSB is only a sticky "was pressed since last call" flag.
+    physical.map(|key| unsafe { GetAsyncKeyState(key) } < 0)
 }
 
 /// True when nothing but the desktop is under the mouse.
@@ -301,7 +302,8 @@ pub fn repaint_desktop() {
         let mut worker: HWND = null_mut();
         EnumWindows(Some(find_legacy_worker), &mut worker as *mut HWND as LPARAM);
         if !worker.is_null() {
-            let flags = RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN;
+            // Omit RDW_ERASE so closing the overlay never flashes a blank WorkerW background before repaint.
+            let flags = RDW_INVALIDATE | RDW_ALLCHILDREN;
             RedrawWindow(worker, null_mut(), null_mut(), flags);
         }
     }

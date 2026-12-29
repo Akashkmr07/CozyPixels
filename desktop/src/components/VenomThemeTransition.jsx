@@ -741,6 +741,10 @@ export const VenomThemeTransition = React.memo(
           return;
         }
         if (!glRef.current) glRef.current = initGL(canvas);
+        if (glRef.current?.gl?.isContextLost?.()) {
+          glRef.current = null;
+          glRef.current = initGL(canvas);
+        }
         if (!glRef.current) {
           onSwap?.();
           onDone?.();
@@ -790,6 +794,7 @@ export const VenomThemeTransition = React.memo(
     }));
 
     useEffect(() => {
+      const canvas = canvasRef.current;
       let idleId = null;
       let warmTimer = null;
       const warm = () => {
@@ -797,6 +802,35 @@ export const VenomThemeTransition = React.memo(
           glRef.current = initGL(canvasRef.current);
         }
       };
+      const onContextLost = (e) => {
+        e.preventDefault();
+        glRef.current = null;
+        if (stateRef.current.active) {
+          const swap = stateRef.current.onSwap;
+          const done = stateRef.current.onDone;
+          const swapped = stateRef.current.swapped;
+          stop();
+          if (!swapped) swap?.();
+          done?.();
+        }
+      };
+      const onResize = () => {
+        const st = stateRef.current;
+        const gls = glRef.current;
+        if (!st.active || !gls || !canvas) return;
+        const vw = window.innerWidth || 1280;
+        const vh = window.innerHeight || 820;
+        const cw = Math.max(1, Math.round(vw * SCALE));
+        const ch = Math.max(1, Math.round(vh * SCALE));
+        canvas.width = cw;
+        canvas.height = ch;
+        const faceScale = (Math.min(vw * 0.64, 620) / 1000) * SCALE;
+        gls.gl.viewport(0, 0, cw, ch);
+        gls.gl.uniform2f(gls.uRes, cw, ch);
+        gls.gl.uniform1f(gls.uFaceScale, faceScale);
+      };
+      canvas?.addEventListener('webglcontextlost', onContextLost);
+      window.addEventListener('resize', onResize);
       if (typeof window.requestIdleCallback === 'function') {
         idleId = window.requestIdleCallback(warm, { timeout: 2200 });
       } else {
@@ -804,6 +838,8 @@ export const VenomThemeTransition = React.memo(
       }
 
       return () => {
+        canvas?.removeEventListener('webglcontextlost', onContextLost);
+        window.removeEventListener('resize', onResize);
         if (idleId !== null && typeof window.cancelIdleCallback === 'function') {
           window.cancelIdleCallback(idleId);
         }

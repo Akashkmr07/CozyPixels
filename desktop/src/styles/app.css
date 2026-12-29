@@ -455,3 +455,43 @@ iframe.preview__media { position: absolute; inset: 0; border: 0; background: #00
 @keyframes sunrise { from { transform: translateY(30vh); } }
 @keyframes glow { from { opacity: 0; } }
 
+/* Inline wallpaper transition preview inside Settings */
+.transition-preview {
+  position: relative;
+  width: 100%;
+  height: 76px;
+  margin-top: 12px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--raised);
+  cursor: pointer;
+}
+.segments--dir button {
+  min-width: 34px;
+  padding: 0 10px;
+  font-size: 14px;
+}
+.transition-preview__old,
+.transition-preview__new {
+  position: absolute;
+  inset: 0;
+}
+.transition-preview__old {
+  background: linear-gradient(135deg, #1b2434 0%, #31415c 58%, #4d5f78 100%);
+}
+.transition-preview__new {
+  background: linear-gradient(135deg, #2d1f36 0%, #6d3b5f 52%, #e39b6d 100%);
+}
+.transition-preview small {
+  position: relative;
+  z-index: 1;
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #f8fafc;
+  background: rgb(0 0 0 / 0.45);
+}
+

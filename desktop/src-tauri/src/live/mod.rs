@@ -15,6 +15,12 @@ use tokio::sync::oneshot;
 
 pub const WINDOW: &str = "live-wallpaper";
 const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
+static TRANSITION_ENABLED: AtomicBool = AtomicBool::new(false);
+static TRANSITION_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(750);
+static TRANSITION_STYLE: Mutex<crate::static_transition::TransitionStyle> =
+    Mutex::new(crate::static_transition::TransitionStyle::None);
+static TRANSITION_DIRECTION: Mutex<crate::static_transition::TransitionDirection> =
+    Mutex::new(crate::static_transition::TransitionDirection::Rtl);
 /// How often to try again to bring back the wallpaper after login, about ten minutes in all.
 const RESTORE_ATTEMPTS: u32 = 24;
 
@@ -51,11 +57,14 @@ pub struct Playing {
 #[derive(Default)]
 pub struct LiveState {
     playing: Mutex<Option<Playing>>,
-    loading: Mutex<Option<oneshot::Sender<Result<(), String>>>>,
+    loading: Mutex<Option<(u64, oneshot::Sender<Result<(), String>>)>>,
     next_id: AtomicU64,
     watching: AtomicBool,
-    /// Every screen is covered by other windows, so nobody can see the wallpaper.
-    paused: AtomicBool,
+    #[cfg(target_os = "windows")]
+    following: Mutex<bool>,
+    pub paused: AtomicBool,
+    /// Set while `transition_to_static` animates a still image over the old wallpaper.
+    transition_done: Mutex<Option<(u64, oneshot::Sender<()>)>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -187,8 +196,12 @@ pub async fn play(app: &AppHandle, source: &str) -> Result<(), String> {
         screens: screens(),
     };
     let (tx, rx) = oneshot::channel();
-    *state.loading.lock().unwrap() = Some(tx);
-    let previous = state.playing.lock().unwrap().replace(playing.clone());
+    let previous = {
+        let mut playing_guard = state.playing.lock().unwrap();
+        let prev = playing_guard.replace(playing.clone());
+        *state.loading.lock().unwrap() = Some((playing.id, tx));
+        prev
+    };
 
     let shown = if usable_window(app).is_some() {
         app.emit_to(WINDOW, "live-wallpaper", &playing).map_err(|e| e.to_string())
@@ -223,6 +236,130 @@ pub async fn play(app: &AppHandle, source: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Returns whether animated wallpaper transitions are currently enabled in Settings.
+pub fn transition_enabled() -> bool {
+    TRANSITION_ENABLED.load(Ordering::Relaxed)
+}
+
+/// Returns the active transition configuration synced from Settings.
+pub fn transition_config() -> crate::static_transition::TransitionConfig {
+    let enabled = TRANSITION_ENABLED.load(Ordering::Relaxed);
+    let style = *TRANSITION_STYLE.lock().unwrap();
+    let direction = *TRANSITION_DIRECTION.lock().unwrap();
+    crate::static_transition::TransitionConfig {
+        style: if enabled { style } else { crate::static_transition::TransitionStyle::None },
+        direction,
+        duration_ms: TRANSITION_MS.load(Ordering::Relaxed),
+    }
+}
+
+/// Returns whether a live wallpaper window is currently active and usable.
+pub fn is_active(app: &AppHandle) -> bool {
+    app.state::<LiveState>().playing.lock().unwrap().is_some() && usable_window(app).is_some()
+}
+
+/// Syncs transition settings from the UI so both live and native static transitions match.
+#[tauri::command]
+pub fn set_wallpaper_transition_enabled(
+    enabled: bool,
+    duration_ms: u64,
+    style: Option<String>,
+    direction: Option<String>,
+) {
+    let parsed_style = crate::static_transition::TransitionStyle::parse(style.as_deref());
+    let parsed_dir = crate::static_transition::TransitionDirection::parse(direction.as_deref());
+    *TRANSITION_STYLE.lock().unwrap() = if enabled {
+        parsed_style
+    } else {
+        crate::static_transition::TransitionStyle::None
+    };
+    *TRANSITION_DIRECTION.lock().unwrap() = parsed_dir;
+    TRANSITION_ENABLED.store(enabled, Ordering::Relaxed);
+    TRANSITION_MS.store(duration_ms.clamp(200, 2000), Ordering::Relaxed);
+}
+
+#[tauri::command]
+pub fn live_transition_done(app: AppHandle, id: u64) {
+    let state = app.state::<LiveState>();
+    let mut slot = state.transition_done.lock().unwrap();
+    if slot.as_ref().map(|(expected, _)| *expected) == Some(id) {
+        if let Some((_, tx)) = slot.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+/// Animates a switch from an active live wallpaper to a static image (`new_path`), committing
+/// `set_desktop` behind the opaque overlay so Explorer finishes painting before closing.
+/// Returns `Ok(false)` immediately when no live window is open so static-to-static switches use
+/// Windows's clean, flicker-free instant swap without spawning a temporary WebView2 window.
+pub async fn transition_and_set_static(
+    app: &AppHandle,
+    new_path: &std::path::Path,
+    cache_dir: &std::path::Path,
+) -> Result<bool, String> {
+    if !transition_enabled() {
+        return Ok(false);
+    }
+    let state = app.state::<LiveState>();
+    let Some(previous_live) = ({
+        let playing = state.playing.lock().unwrap().clone();
+        if playing.is_some() && usable_window(app).is_some() {
+            playing
+        } else {
+            None
+        }
+    }) else {
+        return Ok(false);
+    };
+
+    app.asset_protocol_scope().allow_file(new_path).map_err(|e| e.to_string())?;
+
+    let incoming = Playing {
+        id: state.next_id.fetch_add(1, Ordering::SeqCst) + 1,
+        source: String::new(),
+        path: new_path.to_string_lossy().into_owned(),
+        page: None,
+        kind: Kind::Image,
+        screens: screens(),
+    };
+    let (load_tx, load_rx) = oneshot::channel();
+    let (done_tx, done_rx) = oneshot::channel();
+    {
+        *state.playing.lock().unwrap() = Some(incoming.clone());
+        *state.loading.lock().unwrap() = Some((incoming.id, load_tx));
+        *state.transition_done.lock().unwrap() = Some((incoming.id, done_tx));
+    }
+    if app.emit_to(WINDOW, "live-wallpaper", &incoming).is_err() {
+        let _ = app.emit_to(WINDOW, "live-wallpaper", &previous_live);
+        *state.playing.lock().unwrap() = Some(previous_live);
+        return Ok(false);
+    }
+    let _ = tokio::time::timeout(LOAD_TIMEOUT, load_rx).await;
+
+    // Commit the native desktop wallpaper NOW while the overlay hides Explorer's async 4K decode/paint.
+    let target_path = new_path.to_path_buf();
+    let target_cache = cache_dir.to_path_buf();
+    let set_task = tokio::task::spawn_blocking(move || crate::still::set_desktop(&target_path, &target_cache));
+    let wait_ms = TRANSITION_MS.load(Ordering::Relaxed) + 400;
+    let (_, set_res) = tokio::join!(
+        tokio::time::timeout(Duration::from_millis(wait_ms), done_rx),
+        set_task,
+    );
+    match set_res.map_err(|e| e.to_string())? {
+        Ok(()) => {
+            // Give DWM/Explorer a short settle window only if `set_desktop` finished right at the end.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            Ok(true)
+        }
+        Err(e) => {
+            let _ = app.emit_to(WINDOW, "live-wallpaper", &previous_live);
+            *state.playing.lock().unwrap() = Some(previous_live);
+            Err(e)
+        }
+    }
+}
+
 /// Stops for good. The caller must hold the wallpaper lock.
 pub async fn stop(app: &AppHandle) {
     clear(app).await;
@@ -252,9 +389,13 @@ struct Press {
 /// Tells web wallpapers what the mouse does; the desktop icons sit on top and get the real events.
 #[cfg(target_os = "windows")]
 fn follow_cursor(app: &AppHandle) {
-    static FOLLOWING: AtomicBool = AtomicBool::new(false);
-    if FOLLOWING.swap(true, Ordering::SeqCst) {
-        return;
+    {
+        let state = app.state::<LiveState>();
+        let mut following = state.following.lock().unwrap();
+        if *following {
+            return;
+        }
+        *following = true;
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -263,13 +404,20 @@ fn follow_cursor(app: &AppHandle) {
         loop {
             tokio::time::sleep(Duration::from_millis(16)).await;
             let state = app.state::<LiveState>();
-            let web = state.playing.lock().unwrap().as_ref().is_some_and(|p| p.kind == Kind::Web);
-            if !web {
-                FOLLOWING.store(false, Ordering::SeqCst);
-                return;
+            {
+                let mut following = state.following.lock().unwrap();
+                let web = state.playing.lock().unwrap().as_ref().is_some_and(|p| p.kind == Kind::Web);
+                if !web {
+                    *following = false;
+                    return;
+                }
+            }
+            if state.paused.load(Ordering::SeqCst) {
+                held = [false; 2];
+                continue;
             }
             let now = windows::cursor();
-            if now != last && !state.paused.load(Ordering::SeqCst) {
+            if now != last {
                 last = now;
                 let _ = app.emit_to(WINDOW, "live-cursor", now);
             }
@@ -322,8 +470,9 @@ fn watch(app: &AppHandle) {
             #[cfg(target_os = "windows")]
             {
                 let covered = windows::desktop_covered();
-                if state.paused.swap(covered, Ordering::SeqCst) != covered {
-                    let _ = app.emit_to(WINDOW, "live-paused", covered);
+                let should_pause = crate::power_manager::should_pause_now(covered);
+                if state.paused.swap(should_pause, Ordering::SeqCst) != should_pause {
+                    let _ = app.emit_to(WINDOW, "live-paused", should_pause);
                 }
             }
             let now = screens();
@@ -388,12 +537,12 @@ pub async fn restore(app: AppHandle) {
 
 fn finish_loading(app: &AppHandle, id: u64, result: Result<(), String>) {
     let state = app.state::<LiveState>();
-    if state.playing.lock().unwrap().as_ref().map(|p| p.id) != Some(id) {
-        return;
+    let mut loading = state.loading.lock().unwrap();
+    if loading.as_ref().map(|(expected, _)| *expected) == Some(id) {
+        if let Some((_, tx)) = loading.take() {
+            let _ = tx.send(result);
+        }
     }
-    if let Some(tx) = state.loading.lock().unwrap().take() {
-        let _ = tx.send(result);
-    };
 }
 
 #[tauri::command]

@@ -148,6 +148,8 @@
 
 .venom-transition-canvas.is-active {
   display: block;
+  /* Block clicks through animation gaps while Venom takes over, matching Doomsday/Spider-Man/Iron Man. */
+  pointer-events: auto;
 }
 
 .venom-eyes-flash {

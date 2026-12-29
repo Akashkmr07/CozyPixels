@@ -24,6 +24,10 @@ export function useLocalFolders(notify) {
     if (!isTauri()) return undefined;
     let cancelled = false;
     const timers = new Map();
+    const results = new Map();
+    const commit = () => {
+      if (!cancelled) setLocal(folders.flatMap((f) => results.get(f) ?? []));
+    };
     const scan = (folder) =>
       invoke('scan_local_directory', { path: folder }).then((files) => files.map(toWallpaper(folder)));
     // Right after login a second or network drive may not be there yet.
@@ -33,20 +37,23 @@ export function useLocalFolders(notify) {
         scan(folder)
           .then((found) => {
             if (cancelled) return;
-            setLocal((all) => folders.flatMap((f) => (f === folder ? found : all.filter((w) => w.folder === f))));
+            results.set(folder, found);
+            commit();
           })
           .catch(() => retry(folder));
       }, RETRY_MS));
     };
-    Promise.all(
-      folders.map((folder) =>
-        scan(folder).catch((err) => {
+    for (const folder of folders) {
+      scan(folder)
+        .then((found) => {
+          results.set(folder, found);
+          commit();
+        })
+        .catch((err) => {
           if (!cancelled) notify(errorText(err), 'error');
           retry(folder);
-          return [];
-        }),
-      ),
-    ).then((lists) => !cancelled && setLocal(lists.flat()));
+        });
+    }
     return () => {
       cancelled = true;
       timers.forEach(clearTimeout);

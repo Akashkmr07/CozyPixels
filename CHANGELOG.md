@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.9.2] - 2026-12-29
+
+### Added
+
+- **Performance** profile setting in Settings (`High`, `Balanced` default, `Saver`) with live battery status on Windows, pausing live wallpapers automatically when covered or on low/battery power.
+- **Wallpaper transitions** setting in Settings (`Instant` default, `Glide`, `Radial`, `Liquid`, `Fade`, `Eclipse`) with 4 directions (`← → ↓ ↑`), 3 speeds (`Fast`, `Normal`, `Cinematic`), and an inline click-to-preview bar. Supports `Live → Live`, `Live → Static`, and `Static → Static` wallpaper changes.
+
+### Fixed
+
+- Kept the proven Windows desktop attach/show path intact (`split_desktop()` + opaque `LWA_ALPHA = 255`) so live wallpapers always attach and display reliably on Windows 11 `24H2+`/`26H2`.
+- Added a zero-flicker native Win32 layered transition (`LWA_ALPHA = 255` + `BitBlt` + `WM_PAINT` with pre-decoded BGRA buffers and magic-byte format guessing) for `Static → Static` wallpaper switches — committing `set_desktop` behind the opaque overlay with zero WebView2 startup flash and 0 MB idle RAM.
+- Eliminated `Live → Static` end flicker by committing `set_desktop` behind the active opaque overlay (and removing `RDW_ERASE` from legacy `WorkerW` repaint).
+- `LivePlayer` decodes images asynchronously with double-`rAF` paint commit and applies initial transition styles imperatively in `useLayoutEffect` so React re-renders never wipe active animations.
+- Live video thumbnails decode in parallel, skip near-black intro frames, and fall back to `#t=0.5` if canvas extraction fails.
+- Active Venom transition canvas now blocks clicks through animation gaps, cancels cleanly when animations are turned off, and recovers from WebGL context loss and window resize.
+- Hardened Windows audio/GPU feed handling, live cursor/press forwarding, wallpaper folder retries, stored setting validation, symlink-safe cache sizing, thumbnail format validation, hover error recovery, and `WebWallpaper` ref-counted feed subscriptions.
+- Removed the duplicate `WebView2Loader.dll` entry from `tauri.conf.json` (already scoped to Windows in `tauri.windows.conf.json`) and cleaned up failed static transition overlay windows.
+
 ## [1.9.1] - 2026-12-27
 
 ### Added

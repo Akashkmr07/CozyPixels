@@ -32,3 +32,9 @@ research/
 pr-body.md
 GRAPH_REPORT.md
 NATIVE_VIDEO_ENGINE_RESEARCH.md
+/tests/
+skills-lock.json
+desktop/src/bugs.test.jsx
+/*.md
+!/README.md
+!/CHANGELOG.md

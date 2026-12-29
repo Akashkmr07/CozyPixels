@@ -9,6 +9,14 @@ import { DoomMark, IronMark, Spider, SpiderMark, VenomMark } from './ThemeMarks.
 
 const MARKS = { doomsday: DoomMark, spiderman: SpiderMark, ironman: IronMark, venom: VenomMark };
 
+function safeDecode(text) {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}
+
 function Item({ icon: Icon, label, count, active, onSelect, onRemove }) {
   return (
     <div className="nav__row">
@@ -82,7 +90,7 @@ export function Sidebar({ theme, view, onView, counts, categories, folders, onAd
             <span className="now__dot" />
             <span className="now__text">
               <strong>Live wallpaper on</strong>
-              <span>{livelyFor(live)?.title ?? titleOf({ name: decodeURIComponent(live.split(/[\\/]/).pop()), category: 'Live' })}</span>
+              <span>{livelyFor(live)?.title ?? titleOf({ name: safeDecode(live.split(/[\\/]/).pop() ?? ''), category: 'Live' })}</span>
             </span>
             <button className="icon-btn" onClick={onStopLive} aria-label="Stop live wallpaper" title="Stop live wallpaper">
               <LuSquare size={14} fill="currentColor" />

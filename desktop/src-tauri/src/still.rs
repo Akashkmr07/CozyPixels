@@ -70,6 +70,31 @@ fn prune(dir: &Path, keep: usize) {
     }
 }
 
+/// Current desktop wallpaper path reported by Windows (`SPI_GETDESKWALLPAPER`).
+#[cfg(target_os = "windows")]
+pub fn current_desktop() -> Option<std::path::PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use winapi::um::winuser::{SystemParametersInfoW, SPI_GETDESKWALLPAPER};
+
+    let mut buf = vec![0u16; 1024];
+    let ok = unsafe { SystemParametersInfoW(SPI_GETDESKWALLPAPER, buf.len() as u32, buf.as_mut_ptr() as *mut _, 0) };
+    if ok == 0 {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    if len == 0 {
+        return None;
+    }
+    let path = std::path::PathBuf::from(OsString::from_wide(&buf[..len]));
+    path.is_file().then_some(path)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn current_desktop() -> Option<std::path::PathBuf> {
+    None
+}
+
 #[cfg(target_os = "windows")]
 pub fn set_desktop(path: &Path, cache_dir: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;

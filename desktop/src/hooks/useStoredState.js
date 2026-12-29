@@ -4,10 +4,13 @@ function read(key, fallback) {
   const raw = localStorage.getItem(key);
   if (raw === null) return fallback;
   try {
-    return JSON.parse(raw) ?? fallback;
+    const parsed = JSON.parse(raw);
+    if (parsed === null || parsed === undefined) return fallback;
+    if (Array.isArray(fallback)) return Array.isArray(parsed) ? parsed : fallback;
+    return typeof parsed === typeof fallback ? parsed : fallback;
   } catch {
     // Earlier versions stored some settings as bare strings.
-    return raw;
+    return typeof fallback === 'string' ? raw : fallback;
   }
 }
 

@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { livelyFor, loadImported, mergeCommunity, onSettingsChange, settingsFor } from '../lib/lively.js';
 import { fileUrl, invoke, subscribe } from '../lib/tauri.js';
+import { getInitialHiddenStyle, readTransitionSettings, runLayerTransition, TRANSITION_EVENT } from '../lib/wallpaperTransition.js';
 import { WebWallpaper } from './WebWallpaper.jsx';
 
 const percent = (n) => `${n * 100}%`;
@@ -47,6 +48,107 @@ function VideoLayer({ paused, ...props }) {
   return <video ref={video} loop muted playsInline {...props} />;
 }
 
+/**
+ * Decodes static images off the main thread (`decoding="async"` + `decode()`) and waits for two
+ * compositor frames before signalling ready so WebView2 never flashes black on ShowWindow or
+ * stutters on frame 0 of a transition.
+ */
+function ImageLayer({ src, style, hidden, onReady, onError }) {
+  const readyRef = useRef(onReady);
+  readyRef.current = onReady;
+  const imgRef = useRef(null);
+  const doneRef = useRef(false);
+  const cancelledRef = useRef(false);
+  const rafRef = useRef(0);
+
+  const scheduleReady = () => {
+    if (cancelledRef.current || doneRef.current) return;
+    rafRef.current = requestAnimationFrame(() => {
+      if (cancelledRef.current || doneRef.current) return;
+      rafRef.current = requestAnimationFrame(() => {
+        if (cancelledRef.current || doneRef.current) return;
+        doneRef.current = true;
+        readyRef.current?.();
+      });
+    });
+  };
+
+  const handleLoad = () => {
+    const el = imgRef.current;
+    if (!el || cancelledRef.current || doneRef.current) return;
+    if (typeof el.decode === 'function') {
+      el.decode()
+        .catch(() => {})
+        .finally(() => {
+          scheduleReady();
+        });
+    } else {
+      scheduleReady();
+    }
+  };
+
+  useEffect(() => {
+    doneRef.current = false;
+    cancelledRef.current = false;
+    const el = imgRef.current;
+    if (el?.complete && el.naturalWidth > 0) handleLoad();
+    return () => {
+      cancelledRef.current = true;
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      rafRef.current = 0;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [src]);
+
+  return (
+    <img
+      ref={imgRef}
+      src={src}
+      style={{ ...style, backfaceVisibility: 'hidden' }}
+      alt=""
+      decoding="async"
+      hidden={hidden}
+      onLoad={handleLoad}
+      onError={onError}
+    />
+  );
+}
+
+/**
+ * Owns the DOM styles for a wallpaper layer imperatively in `useLayoutEffect` so React re-renders
+ * during an active transition never overwrite `clipPath`, `opacity`, or `transform`.
+ */
+function TransitionLayer({ entering, isPrevious, transitionSettings, registerNode, children }) {
+  const nodeRef = useRef(null);
+
+  useLayoutEffect(() => {
+    const el = nodeRef.current;
+    if (!el || !entering) return;
+    el.style.willChange = 'clip-path, opacity, transform';
+    const hidden = getInitialHiddenStyle(transitionSettings.style, transitionSettings.direction);
+    if (hidden) {
+      el.style.opacity = hidden.opacity;
+      el.style.clipPath = hidden.clipPath;
+      el.style.transform = hidden.transform;
+    }
+    // Only apply the initial hidden state on mount; `runLayerTransition` owns updates afterwards.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return (
+    <div
+      ref={(node) => {
+        nodeRef.current = node;
+        registerNode(node);
+      }}
+      className="player__layer"
+      style={isPrevious ? { transform: 'translate3d(0, 0, 0)' } : undefined}
+    >
+      {children}
+    </div>
+  );
+}
+
 function Layer({ playing, paused, onReady, onError }) {
   const src = playing.kind === 'web' ? undefined : fileUrl(playing.path);
   return playing.screens.map((screen, i) => {
@@ -64,55 +166,114 @@ function Layer({ playing, paused, onReady, onError }) {
     return playing.kind === 'video' ? (
       <VideoLayer key={i} src={src} style={style} paused={paused} {...events} onPlaying={i === 0 ? onReady : undefined} />
     ) : (
-      <img key={i} src={src} style={style} alt="" hidden={paused} {...events} onLoad={i === 0 ? onReady : undefined} />
+      <ImageLayer key={i} src={src} style={style} hidden={paused} {...events} onReady={i === 0 ? onReady : undefined} />
     );
   });
 }
 
 /** Fills the desktop window, drawing the wallpaper once per monitor. */
 export function LivePlayer() {
-  const [current, setCurrent] = useState(null);
-  const [previous, setPrevious] = useState(null);
+  const [{ current, previous }, setLayers] = useState({ current: null, previous: null });
   const [paused, setPaused] = useState(false);
+  const transitionRef = useRef(readTransitionSettings());
+  const layerEls = useRef(new Map());
+  const cancelTransition = useRef(() => {});
+  const transitionedId = useRef(null);
 
   useEffect(() => subscribe('live-paused', setPaused), []);
 
   useEffect(() => {
+    const off = subscribe(TRANSITION_EVENT, (next) => {
+      if (next) transitionRef.current = next;
+    });
+    return off;
+  }, []);
+
+  const currentIdRef = useRef(null);
+  currentIdRef.current = current?.id ?? null;
+
+  useEffect(() => {
     document.documentElement.classList.add('is-player');
-    const show = (next) =>
-      setCurrent((now) => {
-        // A new layout for the same wallpaper must not restart it.
+    const show = (next) => {
+      // A new layout for the same wallpaper must not restart or cancel an active transition.
+      if (currentIdRef.current !== next.id) {
+        cancelTransition.current();
+        cancelTransition.current = () => {};
+      }
+      setLayers((state) => {
         // Going back to an older id means the newer file failed to load.
-        if (now?.id !== next.id) setPaused(false);
-        if (now && now.id !== next.id) setPrevious(next.id > now.id ? now : null);
-        return next;
+        if (state.current?.id !== next.id) setPaused(false);
+        if (state.current?.id === next.id) {
+          return { current: next, previous: state.previous };
+        }
+        const nextPrev = state.current && next.id > state.current.id ? state.current : null;
+        return { current: next, previous: nextPrev };
       });
+    };
     const unsubscribe = subscribe('live-wallpaper', show);
     invoke('live_playing')
-      .then((playing) => playing && setCurrent((now) => now ?? playing))
+      .then((playing) => playing && setLayers((state) => (state.current ? state : { current: playing, previous: null })))
       .catch(console.error);
-    return unsubscribe;
+    return () => {
+      cancelTransition.current();
+      unsubscribe();
+    };
   }, []);
 
   if (!current) return null;
   const layers = previous && previous.id !== current.id ? [previous, current] : [current];
-  return layers.map((playing) => (
-    <div key={playing.id} className="player__layer">
-      <Layer
-        playing={playing}
-        paused={paused}
-        onReady={() => {
-          if (playing.id !== current.id) return;
-          setPrevious(null);
-          invoke('live_loaded', { id: playing.id }).catch(console.error);
+  const activeTransition = transitionRef.current;
+  return layers.map((playing) => {
+    const isPrevious = Boolean(previous && playing.id === previous.id);
+    const isEntering =
+      Boolean(previous) &&
+      playing.id === current.id &&
+      !paused &&
+      activeTransition.style !== 'none' &&
+      transitionedId.current !== playing.id;
+    return (
+      <TransitionLayer
+        key={playing.id}
+        entering={isEntering}
+        isPrevious={isPrevious}
+        transitionSettings={activeTransition}
+        registerNode={(node) => {
+          if (node) layerEls.current.set(playing.id, node);
+          else layerEls.current.delete(playing.id);
         }}
-        onError={() => {
-          const message = playing.kind === 'video'
-            ? "This video's format isn't supported. Try an H.264 MP4 or a WebM file."
-            : 'This GIF could not be read';
-          invoke('live_failed', { id: playing.id, message }).catch(console.error);
-        }}
-      />
-    </div>
-  ));
+      >
+        <Layer
+          playing={playing}
+          paused={paused}
+          onReady={() => {
+            if (playing.id !== current.id) return;
+            invoke('live_loaded', { id: playing.id }).catch(console.error);
+            if (!previous || paused || transitionedId.current === playing.id) {
+              if (!previous || paused) {
+                setLayers((s) => (s.current?.id === playing.id ? { current: s.current, previous: null } : s));
+                invoke('live_transition_done', { id: playing.id }).catch(() => {});
+              }
+              return;
+            }
+            transitionedId.current = playing.id;
+            cancelTransition.current();
+            cancelTransition.current = runLayerTransition(
+              layerEls.current.get(playing.id),
+              transitionRef.current,
+              () => {
+                setLayers((s) => (s.current?.id === playing.id ? { current: s.current, previous: null } : s));
+                invoke('live_transition_done', { id: playing.id }).catch(() => {});
+              },
+            );
+          }}
+          onError={() => {
+            const message = playing.kind === 'video'
+              ? "This video's format isn't supported. Try an H.264 MP4 or a WebM file."
+              : 'This GIF could not be read';
+            invoke('live_failed', { id: playing.id, message }).catch(console.error);
+          }}
+        />
+      </TransitionLayer>
+    );
+  });
 }

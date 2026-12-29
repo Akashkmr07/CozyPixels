@@ -14,10 +14,22 @@ export const invoke = (command, args) =>
 /** Subscribes to a backend event and returns a synchronous unsubscribe function. */
 export function subscribe(event, handler) {
   if (!isTauri()) return () => {};
-  const pending = tauriListen(event, (e) => handler(e.payload));
+  let active = true;
+  const pending = tauriListen(event, (e) => {
+    if (active) handler(e.payload);
+  });
   return () => {
-    pending.then((unlisten) => unlisten());
+    active = false;
+    pending.then((unlisten) => unlisten()).catch(() => {});
   };
+}
+
+/** Sends an event to all app windows (safe no-op outside Tauri or in mocked tests). */
+export function broadcast(event, payload) {
+  if (!isTauri()) return;
+  import('@tauri-apps/api/event')
+    .then((mod) => mod.emit?.(event, payload))
+    .catch(() => {});
 }
 
 export const fileUrl = (path) => convertFileSrc(path);

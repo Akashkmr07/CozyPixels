@@ -34,6 +34,7 @@ export const WallpaperCard = React.memo(function WallpaperCard({
   wallpaper, favorite, setting, selecting, selected, downloaded = false, actions,
 }) {
   const [state, setState] = useState('loading');
+  const [failedHoverSrc, setFailedHoverSrc] = useState(null);
   const [hovered, setHovered] = useState(false);
   const [pointed, setPointed] = useState(false);
   const card = useRef(null);
@@ -48,14 +49,21 @@ export const WallpaperCard = React.memo(function WallpaperCard({
     };
   }, [hovered]);
   // GIFs and videos rest on a still until you point at them.
-  const playing = pointed && isLive(wallpaper) && !isLively(wallpaper);
+  const fullSrc = imageUrl(wallpaper);
+  const playing = pointed && isLive(wallpaper) && !isLively(wallpaper) && failedHoverSrc !== fullSrc;
   const video = isVideo(wallpaper) && (playing || (failed && near));
-  const src = playing || failed ? imageUrl(wallpaper) : thumb;
+  // If canvas still extraction failed for a video, ask the browser to paint a frame at 0.5s instead of black t=0.
+  const fallbackVideoSrc = isVideo(wallpaper) && !playing && fullSrc && !fullSrc.includes('#') ? `${fullSrc}#t=0.5` : fullSrc;
+  const src = playing ? fullSrc : failed ? fallbackVideoSrc : thumb;
   const title = titleOf(wallpaper);
   const media = {
     className: 'card__media',
     src: src ?? undefined,
-    onError: () => setState('error'),
+    onError: () => {
+      // Transient hover-playback failures fall back to the resting thumbnail instead of permanently breaking the card.
+      if (playing && thumb) setFailedHoverSrc(fullSrc);
+      else setState('error');
+    },
   };
 
   return (

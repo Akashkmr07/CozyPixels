@@ -1,9 +1,18 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { disable, enable, isEnabled } from '@tauri-apps/plugin-autostart';
 import { getVersion } from '@tauri-apps/api/app';
 import { LuX } from 'react-icons/lu';
 import { errorText, invoke, isTauri } from '../lib/tauri.js';
+import {
+  isDirectionalStyle,
+  readTransitionSettings,
+  runLayerTransition,
+  saveTransitionSettings,
+  TRANSITION_DIRECTIONS,
+  TRANSITION_DURATIONS,
+  TRANSITION_STYLES,
+} from '../lib/wallpaperTransition.js';
 import { viewTitle } from '../lib/catalog.js';
 import { forgetCachedImages } from '../hooks/useCachedImage.js';
 import { forgetThumbnails } from '../hooks/useThumbnail.js';
@@ -64,6 +73,18 @@ function ThemePicker({ value, onChange }) {
   );
 }
 
+const POWER_PROFILES = [
+  { label: 'High', value: 'high_performance' },
+  { label: 'Balanced', value: 'balanced' },
+  { label: 'Saver', value: 'power_saver' },
+];
+
+const POWER_HINTS = {
+  high_performance: 'Pauses only when every screen is covered',
+  balanced: 'Pauses when covered or on low battery (≤ 20%)',
+  power_saver: 'Pauses when covered or running on battery',
+};
+
 const megabytes = (bytes) => `${Math.round(bytes / 1e6).toLocaleString()} MB`;
 
 export function Settings({ theme, setTheme, animations, setAnimations, rotate, rotateViews, downloadFolder, onPickDownloadFolder, onClearDownloadFolder, offline, onCheckUpdates, notify, onClose }) {
@@ -71,12 +92,50 @@ export function Settings({ theme, setTheme, animations, setAnimations, rotate, r
   const [autostart, setAutostart] = useState(null);
   const [version, setVersion] = useState('');
   const [cacheBytes, setCacheBytes] = useState(null);
+  const [power, setPower] = useState({ profile: 'balanced', on_battery: false, battery_percent: null });
+  const [transition, setTransition] = useState(() => readTransitionSettings());
+  const previewLayer = useRef(null);
+  const cancelPreview = useRef(() => {});
+
+  const replayPreview = (settings) => {
+    if (settings.style === 'none' || !previewLayer.current) return;
+    cancelPreview.current();
+    cancelPreview.current = runLayerTransition(previewLayer.current, settings);
+  };
+
+  useEffect(() => {
+    if (transition.style !== 'none') replayPreview(transition);
+    return () => cancelPreview.current();
+  }, [transition]);
+
+  const updateTransition = (patch) => {
+    const saved = saveTransitionSettings({ ...transition, ...patch });
+    if (
+      saved.style === transition.style &&
+      saved.duration === transition.duration &&
+      saved.direction === transition.direction
+    ) {
+      replayPreview(saved);
+    } else {
+      setTransition(saved);
+    }
+  };
 
   useEffect(() => {
     if (!isTauri()) return;
     isEnabled().then(setAutostart).catch(console.error);
     getVersion().then(setVersion).catch(console.error);
+    invoke('get_power_profile').then((status) => status && setPower(status)).catch(() => {});
   }, []);
+
+  const changePower = async (profile) => {
+    try {
+      const next = await invoke('set_power_profile', { profile });
+      if (next) setPower(next);
+    } catch (err) {
+      notify(errorText(err), 'error');
+    }
+  };
 
   useEffect(() => (animations ? warmUpScenes() : undefined), [animations]);
 
@@ -167,6 +226,78 @@ export function Settings({ theme, setTheme, animations, setAnimations, rotate, r
           <Row title="Animations" hint="Theme scenes, click effects and motion">
             <Switch label="Animations" checked={animations} onChange={() => setAnimations(!animations)} />
           </Row>
+        </section>
+
+        <section>
+          <h3>Performance</h3>
+          <Row
+            title="Live wallpaper mode"
+            hint={
+              power.on_battery && power.battery_percent !== null
+                ? `${POWER_HINTS[power.profile]} · Battery ${power.battery_percent}%`
+                : POWER_HINTS[power.profile]
+            }
+          >
+            <Segments label="Performance profile" options={POWER_PROFILES} value={power.profile} onChange={changePower} />
+          </Row>
+        </section>
+
+        <section>
+          <h3>Wallpaper transitions</h3>
+          <Row title="Style" hint="Applies to live and static wallpaper changes">
+            <select
+              className="select"
+              aria-label="Wallpaper transition"
+              value={transition.style}
+              onChange={(e) => updateTransition({ style: e.target.value })}
+            >
+              {TRANSITION_STYLES.map((s) => (
+                <option key={s.value} value={s.value}>
+                  {s.label}
+                </option>
+              ))}
+            </select>
+          </Row>
+          {isDirectionalStyle(transition.style) && (
+            <Row title="Direction">
+              <div className="segments segments--dir" role="radiogroup" aria-label="Transition direction">
+                {TRANSITION_DIRECTIONS.map((d) => (
+                  <button
+                    key={d.value}
+                    role="radio"
+                    aria-checked={d.value === transition.direction}
+                    aria-label={d.title}
+                    title={d.title}
+                    onClick={() => updateTransition({ direction: d.value })}
+                  >
+                    {d.label}
+                  </button>
+                ))}
+              </div>
+            </Row>
+          )}
+          {transition.style !== 'none' && (
+            <>
+              <Row title="Speed">
+                <Segments
+                  label="Transition speed"
+                  options={TRANSITION_DURATIONS}
+                  value={transition.duration}
+                  onChange={(duration) => updateTransition({ duration })}
+                />
+              </Row>
+              <button
+                className="transition-preview"
+                type="button"
+                aria-label="Preview wallpaper transition"
+                onClick={() => updateTransition({})}
+              >
+                <span className="transition-preview__old" />
+                <span ref={previewLayer} className="transition-preview__new" />
+                <small>Click to preview</small>
+              </button>
+            </>
+          )}
         </section>
 
         <section>

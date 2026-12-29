@@ -2,6 +2,16 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke, subscribe } from '../lib/tauri.js';
 
 const FEEDS = ['audio', 'track', 'system'];
+const subscribers = new Map(); // instance symbol -> requested feeds
+let lastSentFeeds = '';
+
+function syncFeeds() {
+  const union = FEEDS.filter((feed) => [...subscribers.values()].some((list) => list.includes(feed)));
+  const key = union.join(',');
+  if (key === lastSentFeeds) return;
+  lastSentFeeds = key;
+  invoke('live_feeds', { feeds: union }).catch(console.error);
+}
 
 /**
  * Shows a community wallpaper. `sandbox` without `allow-same-origin` gives the page no origin,
@@ -43,11 +53,14 @@ export function WebWallpaper({ page, settings, paused = false, still = false, cu
 
   useEffect(() => {
     if (!wants.length || paused) return undefined;
+    const token = Symbol('web-wallpaper');
     const off = wants.map((feed) => subscribe(`feed-${feed}`, (value) => post(feed, value)));
-    invoke('live_feeds', { feeds: wants }).catch(console.error);
+    subscribers.set(token, wants);
+    syncFeeds();
     return () => {
       off.forEach((stop) => stop());
-      invoke('live_feeds', { feeds: [] }).catch(console.error);
+      subscribers.delete(token);
+      syncFeeds();
     };
   }, [wants, paused]);
 

@@ -21,7 +21,8 @@ export function useImported(notify) {
         await refresh();
         const names = added.length === 1 ? added[0].title : `${added.length} wallpapers`;
         if (added.length) notify(skipped.length ? `Added ${names}, left out ${skipped.length} that can't run here` : `Added ${names}`);
-        else notify(`None of these ${skipped.length} can run here. ${skipped[0]}`, 'error');
+        else if (skipped.length) notify(`None of these ${skipped.length} can run here. ${skipped[0]}`, 'error');
+        else notify('No live wallpapers were found', 'error');
         return added.length > 0;
       } catch (err) {
         notify(errorText(err), 'error');

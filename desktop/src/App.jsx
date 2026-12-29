@@ -36,6 +36,7 @@ import { errorText, invoke, isTauri, subscribe } from './lib/tauri.js';
 import { ClickEffects } from './scenes/ClickEffects.jsx';
 import { hasScene, ThemeScene } from './scenes/ThemeScene.jsx';
 import { VenomThemeTransition } from './components/VenomThemeTransition.jsx';
+import { readTransitionSettings, syncTransitionToBackend } from './lib/wallpaperTransition.js';
 
 const PAGE = 48;
 const EVERYTHING = { kind: null, only: '', sort: 'picked' };
@@ -113,6 +114,18 @@ export default function App() {
     const timer = setTimeout(() => setIntroDone(true), SPLASH_MS);
     return () => clearTimeout(timer);
   }, []);
+
+  useEffect(() => {
+    syncTransitionToBackend(readTransitionSettings());
+  }, []);
+
+  // Cancel an in-flight Venom transition immediately if animations are switched off.
+  useEffect(() => {
+    if (!animations && venomEyes) {
+      venomRef.current?.cancel();
+      setVenomEyes(false);
+    }
+  }, [animations, venomEyes]);
 
   const changeTheme = (next) => {
     if (venomEyes) {

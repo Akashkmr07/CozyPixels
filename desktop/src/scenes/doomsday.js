@@ -10,6 +10,7 @@ const EYE = 'M34-20 48-27 86-35 90-25 82-12 60-7 40-9z';
 
 /** Leaded glass lit from behind. A hooded figure steps in front of it, then the glass shatters. */
 export function doomsday(width, height) {
+  if (width <= 0 || height <= 0) return () => {};
   const rnd = random(12);
   const half = Math.max(3, Math.round(width / 230));
   const column = width / (half * 2);
